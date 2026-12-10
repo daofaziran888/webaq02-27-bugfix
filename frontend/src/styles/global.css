@@ -294,3 +294,14 @@ h2 {
 .output-summary { flex: 1; }
 .output-meta { font-size: 10px; color: var(--muted); white-space: nowrap; }
 .flow-more { font-size: 11px; color: var(--muted); text-align: center; margin: 6px 0 0; }
+/* 内业审查：逐侧核对卡片 */
+.review-sides { margin: 12px 0; }
+.side-card { background: #fff; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
+.side-note { font-size: 12px; color: var(--muted); margin: 4px 0; }
+.basis { margin: 6px 0; font-size: 12px; }
+.basis summary { cursor: pointer; color: var(--muted); }
+.basis-list { margin: 4px 0 0; padding-left: 18px; }
+.basis-list li { margin: 2px 0; }
+.effective { color: #166534; }
+.not-effective { color: #92400e; }
+.field-hint { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; }

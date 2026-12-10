@@ -15,6 +15,99 @@
       </div>
     </header>
 
+    <div v-if="meta.key === 'review'" class="review-sides" data-testid="review-sides">
+      <p class="side-note">两侧各按已受理实测核对；缺实测只退该侧，另一侧结果保留。</p>
+      <button
+        v-if="!checksLoaded"
+        class="btn"
+        data-testid="start-check"
+        type="button"
+        @click="startCheck"
+      >
+        开始逐侧核对
+      </button>
+      <p v-if="!checksLoaded" class="side-note" data-testid="not-started">
+        尚未开始核对：列表只显示登记信息，不计入已核对数量。
+      </p>
+      <article
+        v-for="check in checksLoaded ? reviewChecks : []"
+        :key="check.reviewId"
+        class="side-card"
+        :data-testid="`review-check-${check.reviewId}`"
+      >
+        <header class="flow-card-header">
+          <h4>图幅 {{ check.mapSheet || '（未填）' }} · 审查 {{ check.reviewId }}</h4>
+          <span class="flow-badge" :class="check.wholeEdgeReviewed ? 'all-linked' : check.checkedCount ? 'partial-linked' : 'none-linked'">
+            {{ check.wholeEdgeReviewed ? '整边已核' : check.reviewedWhole ? '两侧齐备，待提交' : `已核对 ${check.checkedCount} 条，整边未核` }}
+          </span>
+        </header>
+        <p class="side-note">{{ check.auditNote }}；提交范围：{{ check.submitRange || '未指定' }}。</p>
+        <p v-if="check.returnedSide" class="side-note" :data-testid="`returned-${check.reviewId}`">
+          已退回 {{ check.returnedSide }} 侧重测；该侧有效实测受理后可再次提交。
+        </p>
+        <ul class="flow-output-list">
+          <li
+            v-for="side in check.sides"
+            :key="side.side"
+            class="flow-output-item"
+            :class="side.checked ? 'status-linked' : side.state === 'pending' ? 'status-pending' : 'status-unlinked'"
+            :data-testid="`review-side-${check.reviewId}-${side.side}`"
+          >
+            <span class="output-dot"></span>
+            <span class="output-summary">
+              <strong>{{ side.side }}侧（{{ side.parcel }}）：{{ side.checked ? `通过，采用 ${side.length}m` : '未通过' }}</strong>
+              <span v-if="!side.checked">；{{ side.reason }}</span>
+            </span>
+          </li>
+        </ul>
+        <details v-for="side in check.sides" :key="`${side.side}-basis`" class="basis" :data-testid="`basis-${check.reviewId}-${side.side}`">
+          <summary>{{ side.side }}侧实际观测依据</summary>
+          <ul class="basis-list">
+            <li v-for="record in side.records" :key="record.id">
+              {{ record['登记编号'] }}｜边长 {{ record['边长距离'] || '（空）' }}｜{{ record.status }}｜{{ record['观测依据'] }}｜
+              <span :class="isEffective(side, record) ? 'effective' : 'not-effective'">
+                {{ isEffective(side, record) ? '有效依据' : '不计入（非已确认/未受理）' }}
+              </span>
+            </li>
+            <li v-if="!side.records.length">无登记记录</li>
+          </ul>
+        </details>
+        <p v-if="check.missingSides.length" class="side-note">
+          只能退回 {{ check.missingSides.join('、') }}侧；{{ check.keptSides.join('、') }}侧已通过的结果保持有效。
+        </p>
+        <div class="row-actions">
+          <button
+            v-for="side in check.missingSides"
+            :key="`return-${side}`"
+            class="link"
+            :data-testid="`return-${check.reviewId}-${side}`"
+            type="button"
+            @click="returnSide(check, side)"
+          >
+            退回{{ side }}侧重测
+          </button>
+          <button
+            class="link"
+            :data-testid="`issue-jia-${check.reviewId}`"
+            type="button"
+            :disabled="!check.canIssueJiaCorrection"
+            @click="issueJia(check)"
+          >
+            签发甲侧分宗地更正
+          </button>
+          <button
+            class="link"
+            :data-testid="`keep-whole-${check.reviewId}`"
+            type="button"
+            :disabled="!check.canKeepWhole"
+            @click="keepWhole(check)"
+          >
+            整边保留待办
+          </button>
+        </div>
+      </article>
+    </div>
+
     <div class="stat-row">
       <article v-for="item in stats" :key="item.label" class="stat-card">
         <span class="stat-label">{{ item.label }}</span>
@@ -60,6 +153,15 @@
             >
               {{ action }}
             </button>
+            <button
+              v-if="meta.key === 'report' && row['图幅编号']"
+              class="link"
+              type="button"
+              :data-testid="`scope-${row.id}`"
+              @click="confirmReportScope(row)"
+            >
+              查看采用范围
+            </button>
           </td>
         </tr>
         <tr v-if="!rows.length">
@@ -75,7 +177,10 @@
         <h3>登记{{ meta.entity }}</h3>
         <label v-for="field in meta.fields" :key="field" class="create-field">
           <span>{{ field }}</span>
-          <input v-model="createValues[field]" :data-testid="`create-${field}`" :required="meta.fields.slice(0, 3).includes(field)" />
+          <input v-model="createValues[field]" :data-testid="`create-${field}`" :required="requiredFields.includes(field)" />
+          <small v-if="field === '边长距离' && meta.key === 'boundary'" class="field-hint">
+            一侧没有实测可留空，但必须在「缺失边」写明缺的是哪条边。
+          </small>
         </label>
         <div class="page-actions">
           <button class="btn" type="button" @click="showCreate = false">取消</button>
@@ -85,6 +190,25 @@
         </div>
       </form>
     </div>
+
+    <section v-if="meta.key === 'report' && reportScopeInfo" class="side-card" data-testid="report-scope">
+      <header class="flow-card-header">
+        <h4>报告采用范围：图幅 {{ reportScopeInfo.mapSheet }}</h4>
+        <span class="flow-badge" :class="reportScopeInfo.canSubmit ? 'partial-linked' : 'none-linked'">
+          {{ reportScopeInfo.canSubmit ? `可提交：${reportScopeInfo.scope}` : '当前不可提交' }}
+        </span>
+      </header>
+      <p class="side-note">{{ reportScopeInfo.message }}</p>
+      <ul class="flow-output-list">
+        <li v-for="side in reportScopeInfo.sides" :key="side.side" class="flow-output-item" :class="side.checked ? 'status-linked' : 'status-unlinked'">
+          <span class="output-dot"></span>
+          <span class="output-summary">
+            {{ side.side }}侧：{{ side.checked ? `采用 ${side.length}m（${side.regNo}）` : `未通过，不采用（${side.pending ? `${side.pending.length}m 未受理` : side.reason}）` }}
+          </span>
+        </li>
+      </ul>
+      <p class="side-note">同一侧的旧缺失与新实测只取已受理的一条，不会同时作为有效依据。</p>
+    </section>
 
     <details class="cross-module-panel" data-testid="cross-module-panel" :open="showCrossModule">
       <summary class="cross-module-toggle" @click.prevent="toggleCrossModule">
@@ -110,7 +234,7 @@
             >
               <span class="output-dot"></span>
               <span class="output-summary">{{ output.summary }}</span>
-              <span class="output-meta">({{ output.sourceModule }}#{{ output.sourceId }} → {{ output.targetModule }}#{{ output.targetId }})</span>
+              <span class="output-meta">{{ output.targetId }}</span>
             </li>
           </ul>
           <p v-if="flow.outputs.length > 5" class="flow-more">… 还有 {{ flow.outputs.length - 5 }} 条输出</p>
@@ -134,13 +258,34 @@ import { computed, onMounted, ref } from 'vue'
 import {
   createEntry,
   downloadEntries,
+  issueJiaCorrection,
+  keepWholePending,
   listEntries,
   moduleMeta,
+  returnReviewSide,
   runAction as applyAction,
 } from '@/api/local-service'
+import type { ActionResult } from '@/data/types'
 import type { EntryRow } from '@/data/types'
-import { executeAllFlows } from '@/domain/cross-module'
 import type { CrossModuleFlow } from '@/domain/cross-module'
+import type { ReviewCheck } from '@/domain/review-check'
+
+type ReviewCheckView = {
+  reviewId: number
+  mapSheet: string
+  auditNote: string
+  sides: ReviewCheck['sides']
+  checkedCount: number
+  reviewedWhole: boolean
+  wholeEdgeReviewed: boolean
+  submitRange: string
+  canIssueJiaCorrection: boolean
+  canKeepWhole: boolean
+  returnedSide: string
+  returnReason: string
+  missingSides: string[]
+  keptSides: string[]
+}
 
 const props = defineProps<{ moduleKey: string }>()
 const meta = moduleMeta(props.moduleKey)
@@ -149,10 +294,112 @@ const total = ref(0)
 const errorMessage = ref('')
 const filters = ref<Record<string, string>>({})
 const filterFields = meta.fields.slice(0, 3)
+// 界址记录的边长可以留空（表示这一侧没有实测），其余模块仍要求前三项必填。
+const requiredFields = meta.key === 'boundary' ? meta.fields.slice(0, 2) : meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
 const showCrossModule = ref(false)
+const reviewChecks = ref<ReviewCheckView[]>([])
+const checksLoaded = ref(false)
+const reportScopeInfo = ref<{
+  reportId: number
+  mapSheet: string
+  scope: string
+  canSubmit: boolean
+  message: string
+  sides: ReviewCheck['sides']
+} | null>(null)
+
+async function startCheck() {
+  checksLoaded.value = true
+  await reloadReviewChecks()
+}
+
+async function reloadReviewChecks() {
+  if (meta.key !== 'review' || !checksLoaded.value) return
+  const { listReviewChecks } = await import('@/domain/review-check')
+  reviewChecks.value = listReviewChecks().map(toReviewCheckView)
+}
+
+function allReviews(): EntryRow[] {
+  return listEntries('review').items
+}
+
+/** 重新打开报告时按图幅定位审查结论，确认每一侧是否通过、实际采用哪条长度。 */
+async function refreshReportScope() {
+  const row = rows.value.find((item) => Number(item.id) === reportScopeInfo.value?.reportId)
+  if (row) await confirmReportScope(row)
+}
+
+async function confirmReportScope(row: EntryRow) {
+  const { reviewCheck } = await import('@/domain/review-check')
+  const review = allReviews().find((item) => String(item['图幅编号']).trim() === String(row['图幅编号']).trim())
+  const check = review ? reviewCheck(Number(review.id)) : null
+  if (!check) {
+    errorMessage.value = `没有找到图幅 ${String(row['图幅编号'] || '（未填）')} 的内业审查记录`
+    return
+  }
+  const { reportScope } = await import('@/domain/report')
+  const scope = reportScope(row)
+  reportScopeInfo.value = {
+    reportId: Number(row.id),
+    mapSheet: check.mapSheet,
+    scope: scope.scope,
+    canSubmit: scope.canSubmit,
+    message: scope.message,
+    sides: check.sides,
+  }
+}
+
+/** 一侧只有一条已受理实测能作为有效依据；旧缺失与新补测不会同时有效。 */
+function isEffective(side: ReviewCheck['sides'][number], record: EntryRow): boolean {
+  return side.checked && Number(record.id) === side.boundaryId
+}
+
+function toReviewCheckView(check: ReviewCheck): ReviewCheckView {
+  const missing = check.sides.filter((side) => !side.checked)
+  return {
+    reviewId: check.reviewId,
+    mapSheet: check.mapSheet,
+    auditNote: check.auditNote,
+    sides: check.sides,
+    checkedCount: check.checkedCount,
+    reviewedWhole: check.reviewedWhole,
+    wholeEdgeReviewed: check.wholeEdgeReviewed,
+    submitRange: check.submitRange,
+    returnedSide: check.returnedSide,
+    returnReason: check.returnReason,
+    canIssueJiaCorrection: check.canIssueJiaCorrection,
+    canKeepWhole: check.canKeepWhole,
+    missingSides: missing.map((side) => side.side),
+    keptSides: check.sides.filter((side) => side.checked).map((side) => side.side),
+  }
+}
+
+async function returnSide(check: ReviewCheckView, side: string) {
+  await act(() => returnReviewSide(meta.key, check.reviewId, side))
+}
+
+async function issueJia(check: ReviewCheckView) {
+  await act(() => issueJiaCorrection(meta.key, check.reviewId))
+}
+
+async function keepWhole(check: ReviewCheckView) {
+  await act(() => keepWholePending(meta.key, check.reviewId))
+}
+
+/** 审查页上的按侧动作统一在这里落盘并刷新，避免把半成品行写回列表。 */
+async function act(run: () => Promise<ActionResult>) {
+  errorMessage.value = ''
+  try {
+    const result = await run()
+    if (!result.ok) throw new Error(result.message)
+    await reload()
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '操作失败'
+  }
+}
 
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
@@ -172,7 +419,8 @@ const statusSummary = computed(() =>
 // ----- 跨模块数据流面板 -----
 const allFlows = ref<CrossModuleFlow[]>([])
 
-function refreshCrossModule() {
+async function refreshCrossModule() {
+  const { executeAllFlows } = await import('@/domain/cross-module')
   allFlows.value = executeAllFlows()
 }
 
@@ -252,6 +500,10 @@ async function reload() {
     if (current !== requestNumber) return
     rows.value = payload.items
     total.value = payload.total
+    if (checksLoaded.value) await reloadReviewChecks()
+    if (showCrossModule.value && allFlows.value.length) await refreshCrossModule()
+    if (reportScopeInfo.value) await refreshReportScope()
+
   } catch (error) {
     if (current === requestNumber) errorMessage.value = error instanceof Error ? error.message : '业务列表读取失败'
   }

@@ -5,17 +5,41 @@ export const MODULE = 'boundary'
 export const ENTITY = '界址记录'
 export const NAME = '界址记录'
 export const OPERATION_TERM = "记录界址"
-export const FIELDS = ["界址点号", "相邻宗地", "边长距离", "登记编号", "负责人", "生效版本", "附注"]
-export const REQUIRED_FIELDS = ["界址点号", "相邻宗地", "边长距离"]
+export const FIELDS = ["界址点号", "相邻宗地", "边长距离", "图幅编号", "宗地侧", "观测依据", "缺失边", "登记编号", "负责人", "生效版本", "附注"]
+export const REQUIRED_FIELDS = ["界址点号", "相邻宗地"]
+// 边长可以留空：留空表示这一侧还没有实测，登记时必须说明缺的是哪条边。
+const MISSING_EDGE_FIELD = "缺失边"
 export const STATUS_ORDER = ["草稿", "待确认", "已确认", "已撤回"]
-export const ACTION_RULES: Record<string, string> = {"记录界址": "已确认", "提交确认": "待确认", "撤回记录": "已撤回"}
+export const ACTION_RULES: Record<string, string> = {"记录界址": "已确认", "受理实测": "已确认", "提交确认": "待确认", "撤回记录": "已撤回"}
 
 export function validate(values: Record<string, string>): string[] {
-  return REQUIRED_FIELDS.filter((field) => !values[field]?.trim())
+  const missing = REQUIRED_FIELDS.filter((field) => !values[field]?.trim())
+  // 边长留空不是「没问题」，而是这一侧缺实测：缺边长必须指明缺失边。
+  if (!values['边长距离']?.trim() && !values[MISSING_EDGE_FIELD]?.trim()) {
+    missing.push(`${MISSING_EDGE_FIELD}（边长留空时必须说明缺失的是哪条边）`)
+  }
+  return missing
 }
 
 export function actionTarget(action: string): string | undefined {
   return ACTION_RULES[action]
+}
+
+/**
+ * 重测值只有在受理后才算有效实测。受理时必须带上实测边长，
+ * 旧记录里的空缺不能自动变成有效数据。
+ */
+export function validateAction(_rows: EntryRow[], row: EntryRow, action: string): { ok: boolean; message: string } {
+  if (action !== '受理实测') return { ok: true, message: '' }
+  const length = String(row['边长距离'] ?? '').trim()
+  if (!length || !(parseFloat(length) > 0)) {
+    return { ok: false, message: '受理实测必须有大于 0 的实测边长；边长空的记录只能退回重测' }
+  }
+  const basis = String(row['观测依据'] ?? '').trim()
+  if (!basis) {
+    return { ok: false, message: '受理实测必须写明观测依据，便于审查人复查' }
+  }
+  return { ok: true, message: '' }
 }
 
 export function domainSnapshot(rows: EntryRow[]) {

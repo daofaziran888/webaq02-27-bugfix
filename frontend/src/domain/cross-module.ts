@@ -16,7 +16,8 @@
  * 10. handover_zone_bind       交接 → 测区关联
  */
 
-import { listRows, allRows, saveRows } from '@/data/local-store'
+import { listRows } from '@/data/local-store'
+import { reviewCheck } from './review-check'
 import type { EntryRow } from '@/data/types'
 
 /* ------------------------------------------------------------------ */
@@ -219,38 +220,51 @@ export function flowControlTransform(): CrossModuleOutput[] {
 /* ------------------------------------------------------------------ */
 
 export function flowBoundaryReviewCheck(): CrossModuleOutput[] {
-  const boundaries = listRows('boundary').filter(r => r.status === '已确认')
   const reviews = listRows('review')
   const outputs: CrossModuleOutput[] = []
 
   for (const review of reviews) {
-    // 审查结论与相邻宗地关联
-    const relatedBoundaries = boundaries.filter(b =>
-      String(review['图幅编号']).includes(String(b['登记编号']).replace('BOUN-', '')) ||
-      String(review['审查结论']).includes(String(b['相邻宗地']))
-    )
-    if (relatedBoundaries.length > 0) {
-      const lengths = relatedBoundaries.map(b => String(b['边长距离']))
-      outputs.push({
-        sourceModule: 'boundary',
-        sourceId: Number(relatedBoundaries[0].id),
-        sourceField: '边长距离',
-        targetModule: 'review',
-        targetId: Number(review.id),
-        summary: `审查图幅 ${review['图幅编号']}，核对界址 ${relatedBoundaries.length} 条，边长: ${lengths.join(', ')}m，结论: ${review['审查结论']}`,
-        status: 'linked',
-      })
-    } else {
+    const check = reviewCheck(Number(review.id))
+    if (!check) continue
+    const sides = check.sides.filter((side) => side.records.length > 0)
+    if (!sides.length) {
       outputs.push({
         sourceModule: 'boundary',
         sourceId: 0,
         sourceField: '界址点号',
         targetModule: 'review',
         targetId: Number(review.id),
-        summary: `审查 ${review['图幅编号']} 未关联界址边长数据`,
+        summary: `审查 ${check.mapSheet || '（无图幅）'} 未关联界址边长数据`,
         status: 'unlinked',
       })
+      continue
     }
+    // 只有已受理的实测才算「核对界址」；缺边长与待受理的重测值单列原因。
+    const passing = check.sides.filter((side) => side.checked)
+    const blocked = check.sides.filter((side) => !side.checked)
+    const perSide = check.sides.map((side) =>
+      side.checked
+        ? `${side.side}侧通过 ${side.length}m（${side.regNo}）`
+        : `${side.side}侧未核：${side.reason}`,
+    )
+    // 未受理的补测值只作为「不计入」的说明，不能写成已核对边长。
+    const pending = blocked
+      .filter((side) => side.state === 'pending')
+      .map((side) => `${side.side}侧 ${side.pending?.length}m 未受理不计入`)
+    const headline = check.wholeEdgeReviewed
+      ? '整边已核'
+      : check.reviewedWhole
+        ? `两侧齐备待提交，核对界址 ${check.checkedCount} 条`
+        : `核对界址 ${check.checkedCount} 条（已核对侧 ${passing.length}/${check.sides.length}，整边未核）`
+    outputs.push({
+      sourceModule: 'boundary',
+      sourceId: Number(passing[0]?.boundaryId || sides[0].boundaryId),
+      sourceField: '边长距离',
+      targetModule: 'review',
+      targetId: Number(review.id),
+      summary: `审查图幅 ${check.mapSheet}，${headline}；${perSide.join('；')}${pending.length ? `；${pending.join('，')}` : ''}`,
+      status: check.wholeEdgeReviewed ? 'linked' : passing.length ? 'pending' : 'unlinked',
+    })
   }
   return outputs
 }
